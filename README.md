@@ -5,6 +5,14 @@ Client side of the **pi-local-worker** LAN bridge (server:
 Registers two DSH tools that talk to a `pi` coding agent running on a LAN
 worker over HTTP:
 
+> **Hand-in-hand.** This client and the [pi-local-worker](https://github.com/kitcChu/pi-local-worker)
+> server were developed together as two halves of one system: the server runs a
+> `pi` coding agent inside a LAN worker and exposes it over HTTP, while this
+> plugin is the DSH-side client that calls it. They share one HTTP contract
+> (`GET /health`, `POST /prompt` with optional `model` / `thinking`), so a
+> change on one side must be mirrored on the other. Use — and version — them in
+> lockstep.
+
 | tool | endpoint | behavior |
 | --- | --- | --- |
 | `pi_worker_status` | `GET /health` | worker alive? busy? port |

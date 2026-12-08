@@ -6,6 +6,8 @@
  *
  *   GET  /health  -> { ok, busy, port }        (200)
  *   POST /prompt  -> { text }                  (200, blocks until pi settles)
+ *        body { message, model?, thinking? } — model is "provider/id";
+ *        thinking is off|minimal|low|medium|high|xhigh|max.
  *
  * Errors: 401 bad/missing token, 400 malformed/empty message,
  * 409 {"error":"agent busy"}, 504 {"error":"prompt timed out"} (>10 min).
@@ -26,6 +28,7 @@ const DEFAULT_TIMEOUT_MS = 660_000 // server prompts time out at 10 min; leave c
 const DEFAULT_BUSY_WAIT_MS = 90_000 // on 409, poll /health this long before giving up
 const DEFAULT_BUSY_POLL_MS = 3_000
 const HEALTH_TIMEOUT_MS = 10_000
+const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 function positiveNumber(value, fallback) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
@@ -228,15 +231,30 @@ export class WorkerClient {
   /**
    * POST /prompt, blocking until pi settles. On 409 (another prompt running),
    * poll /health until the worker frees up (bounded by busyWaitMs) and retry
-   * once; otherwise return a busy error.
+   * once; otherwise return a busy error. options { model?, thinking? } are
+   * optional per-call overrides of the worker's configured defaults; thinking
+   * must be one of THINKING_LEVELS.
    */
-  async prompt(message, signal) {
+  async prompt(message, signal, options = {}) {
     if (typeof message !== 'string' || message.trim() === '') {
       return { ok: false, kind: 'bad-request', detail: 'message must be a non-empty string' }
     }
+    const opts = {}
+    if (options.model !== undefined && options.model !== null) {
+      if (typeof options.model !== 'string' || options.model.trim() === '') {
+        return { ok: false, kind: 'bad-request', detail: 'model must be a non-empty string' }
+      }
+      opts.model = options.model.trim()
+    }
+    if (options.thinking !== undefined && options.thinking !== null) {
+      if (!THINKING_LEVELS.includes(options.thinking)) {
+        return { ok: false, kind: 'bad-request', detail: `thinking must be one of ${THINKING_LEVELS.join(', ')}` }
+      }
+      opts.thinking = options.thinking
+    }
     const token = await this.resolveToken()
     if (token.error !== undefined) return { ok: false, kind: 'config', detail: token.error }
-    let result = await this._sendPrompt(message, token, signal)
+    let result = await this._sendPrompt(message, token, signal, opts)
     if (result.ok === false && result.kind === 'busy' && this.busyWaitMs > 0) {
       const deadline = Date.now() + this.busyWaitMs
       while (Date.now() < deadline) {
@@ -248,7 +266,7 @@ export class WorkerClient {
         const health = await this.health(signal)
         if (health.ok === false && (health.kind === 'unauthorized' || health.kind === 'aborted')) return health
         if (health.ok === true && health.busy === false) {
-          result = await this._sendPrompt(message, token, signal)
+          result = await this._sendPrompt(message, token, signal, opts)
           break
         }
         // Worker still busy (or briefly unreachable): keep polling until the deadline.
@@ -264,9 +282,12 @@ export class WorkerClient {
     return result
   }
 
-  async _sendPrompt(message, token, signal) {
+  async _sendPrompt(message, token, signal, options = {}) {
+    const body = { message }
+    if (typeof options.model === 'string' && options.model !== '') body.model = options.model
+    if (typeof options.thinking === 'string' && options.thinking !== '') body.thinking = options.thinking
     const { response, error } = await this._fetch('POST', '/prompt', token, {
-      body: { message },
+      body,
       signal,
       timeoutMs: this.timeoutMs,
     })

@@ -18,3 +18,5 @@
         # timeoutMs: 660000    # client timeout for /prompt (server times out at 10 min)
         # busyWaitMs: 90000    # on 409, poll /health this long, then retry once
         # busyPollMs: 3000     # health poll interval while waiting
+        # model: ''            # default model override ("provider/id") used when a prompt omits it
+        # thinking: ''         # default reasoning level: off|minimal|low|medium|high|xhigh|max

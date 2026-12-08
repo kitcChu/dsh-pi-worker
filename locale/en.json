@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "pi local worker",
-    "description": "Controls a pi coding agent running on a LAN worker over HTTP: reports worker health and sends prompts that execute real shell and file commands on the worker machine."
+    "description": "Controls a pi coding agent running on a LAN worker over HTTP: reports worker health and sends prompts that execute real shell and file commands on the worker machine. Each prompt may optionally override the worker's model and reasoning level."
   }
 }
