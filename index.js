@@ -6,6 +6,8 @@
  *
  *   pi_worker_status  GET  /health
  *   pi_worker_prompt  POST /prompt (blocks until the pi agent settles)
+ *   pi_worker_abort   POST /abort  (cancel the running prompt)
+ *   pi_worker_reset   POST /reset  (fresh session, drops history)
  *
  * The worker executes real shell/file commands on its own machine and keeps
  * conversation history for the process lifetime; both facts are surfaced in
@@ -65,6 +67,8 @@ export function apply(ctx, config = {}) {
           ok: { type: 'boolean', description: 'True when the worker bridge answered /health; false on any failure.' },
           busy: { type: 'boolean', description: 'True while the worker is running another prompt (only on success).' },
           port: { type: 'integer', description: 'TCP port the worker listens on (only on success).' },
+          model: { type: 'string', description: 'Current provider/modelId of the worker session (only on success).' },
+          thinking: { type: 'string', description: 'Current thinking level of the worker session (only on success).' },
           baseUrl: { type: 'string', description: 'Base URL of the worker bridge (only on success).' },
           error: { type: 'string', description: 'Failure kind: config, unauthorized, busy, timeout, bad-request, unreachable, bad-response, or aborted (only on failure).' },
           detail: { type: 'string', description: 'Human-readable failure detail (only on failure).' },
@@ -74,7 +78,9 @@ export function apply(ctx, config = {}) {
       render(_args, value) {
         if (value?.ok === true) {
           const port = typeof value.port === 'number' ? `, port ${value.port}` : ''
-          return [{ type: 'text', text: `pi worker reachable at ${value.baseUrl ?? baseUrl} (busy: ${value.busy === true})${port}.` }]
+          const model = typeof value.model === 'string' ? `, model ${value.model}` : ''
+          const thinking = typeof value.thinking === 'string' ? `, thinking ${value.thinking}` : ''
+          return [{ type: 'text', text: `pi worker reachable at ${value.baseUrl ?? baseUrl} (busy: ${value.busy === true})${port}${model}${thinking}.` }]
         }
         const status = typeof value?.status === 'number' ? ` [HTTP ${value.status}]` : ''
         return [{ type: 'text', text: `pi worker not reachable: ${value?.error ?? 'unknown'}${value?.detail ? ` — ${value.detail}` : ''}${status}.` }]
@@ -90,7 +96,14 @@ export function apply(ctx, config = {}) {
           ...(result.status !== undefined ? { status: result.status } : {}),
         }
       }
-      return { ok: true, busy: result.busy, port: result.port, baseUrl }
+      return {
+        ok: true,
+        busy: result.busy,
+        port: result.port,
+        baseUrl,
+        ...(typeof result.model === 'string' ? { model: result.model } : {}),
+        ...(typeof result.thinking === 'string' ? { thinking: result.thinking } : {}),
+      }
     },
   }
 
@@ -103,6 +116,16 @@ export function apply(ctx, config = {}) {
         type: 'string',
         required: true,
         description: 'The prompt text to send to the pi worker agent. Must be non-empty.',
+      },
+      model: {
+        type: 'string',
+        required: false,
+        description: 'Optional per-prompt model override as "provider/modelId" (e.g. "headroom/router"). Applied for this prompt only, then restored. Rejected with a bad-request error if unknown.',
+      },
+      thinking: {
+        type: 'string',
+        required: false,
+        description: 'Optional per-prompt thinking level: off, minimal, low, medium, high, xhigh, or max. Applied for this prompt only, then restored.',
       },
     },
     output: {
@@ -127,7 +150,10 @@ export function apply(ctx, config = {}) {
     },
     async execute(args, exec) {
       const message = typeof args.message === 'string' ? args.message : ''
-      const result = await client.prompt(message, exec.signal)
+      const result = await client.prompt(message, exec.signal, {
+        model: typeof args.model === 'string' ? args.model : undefined,
+        thinking: typeof args.thinking === 'string' ? args.thinking : undefined,
+      })
       if (result.ok === false) {
         return {
           ok: false,
@@ -140,16 +166,95 @@ export function apply(ctx, config = {}) {
     },
   }
 
+  const abortTool = {
+    name: 'pi_worker_abort',
+    description:
+      'Cancel the prompt currently running on the pi worker (POST /abort). Use when a prompt is stuck or taking too long. Returns aborted:false when nothing was running. The cancelled prompt returns empty text to its caller.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', description: 'True when the abort request succeeded; false on any failure.' },
+          aborted: { type: 'boolean', description: 'True when a run was actually cancelled (only on success).' },
+          error: { type: 'string', description: 'Failure kind: config, unauthorized, unreachable, bad-response, or aborted (only on failure).' },
+          detail: { type: 'string', description: 'Human-readable failure detail (only on failure).' },
+          status: { type: 'integer', description: 'HTTP status code when the worker answered with an error (only on failure).' },
+        },
+      },
+      render(_args, value) {
+        if (value?.ok === true) {
+          return [{ type: 'text', text: value.aborted === true ? 'pi worker run cancelled.' : 'nothing was running on the pi worker.' }]
+        }
+        const status = typeof value?.status === 'number' ? ` [HTTP ${value.status}]` : ''
+        return [{ type: 'text', text: `pi worker abort failed: ${value?.error ?? 'unknown'}${value?.detail ? ` — ${value.detail}` : ''}${status}.` }]
+      },
+    },
+    async execute(_args, exec) {
+      const result = await client.abort(exec.signal)
+      if (result.ok === false) {
+        return {
+          ok: false,
+          error: result.kind,
+          detail: result.detail,
+          ...(result.status !== undefined ? { status: result.status } : {}),
+        }
+      }
+      return { ok: true, aborted: result.aborted }
+    },
+  }
+
+  const resetTool = {
+    name: 'pi_worker_reset',
+    description:
+      'Start a fresh session on the pi worker (POST /reset), dropping all conversation history. Use when the worker context is polluted or you need a clean slate. Fails with a busy error while another prompt is running — call pi_worker_abort first.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', description: 'True when the session was reset; false on any failure.' },
+          error: { type: 'string', description: 'Failure kind: config, busy, unauthorized, unreachable, or bad-response (only on failure).' },
+          detail: { type: 'string', description: 'Human-readable failure detail (only on failure).' },
+          status: { type: 'integer', description: 'HTTP status code when the worker answered with an error (only on failure).' },
+        },
+      },
+      render(_args, value) {
+        if (value?.ok === true) return [{ type: 'text', text: 'pi worker session reset; conversation history dropped.' }]
+        const status = typeof value?.status === 'number' ? ` [HTTP ${value.status}]` : ''
+        return [{ type: 'text', text: `pi worker reset failed: ${value?.error ?? 'unknown'}${value?.detail ? ` — ${value.detail}` : ''}${status}.` }]
+      },
+    },
+    async execute(_args, exec) {
+      const result = await client.reset(exec.signal)
+      if (result.ok === false) {
+        return {
+          ok: false,
+          error: result.kind,
+          detail: result.detail,
+          ...(result.status !== undefined ? { status: result.status } : {}),
+        }
+      }
+      return { ok: true }
+    },
+  }
+
   ctx.effect(() => {
     const disposeStatus = ctx.tools.register(statusTool)
     const disposePrompt = ctx.tools.register(promptTool)
+    const disposeAbort = ctx.tools.register(abortTool)
+    const disposeReset = ctx.tools.register(resetTool)
     if (ctx.logger !== undefined && typeof ctx.logger.info === 'function') {
       const source = tokenFile !== '' ? `token file ${tokenFile}` : `inline token ${maskToken(token)}`
-      ctx.logger.info(`pi-local-worker: registered pi_worker_status and pi_worker_prompt for ${baseUrl} (${source})`)
+      ctx.logger.info(`pi-local-worker: registered pi_worker_status, pi_worker_prompt, pi_worker_abort and pi_worker_reset for ${baseUrl} (${source})`)
     }
     return () => {
       disposeStatus()
       disposePrompt()
+      disposeAbort()
+      disposeReset()
     }
   })
 }

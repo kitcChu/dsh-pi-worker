@@ -65,6 +65,13 @@ if (!prompt.ok) {
   )
 }
 
+// 3. health reports model/thinking (worker v0.3.0+).
+if (typeof health.model === 'string' && typeof health.thinking === 'string') {
+  line(true, 'health model/thinking', `model=${health.model} thinking=${health.thinking}`)
+} else {
+  line(false, 'health model/thinking', 'fields missing (worker older than v0.3.0?)')
+}
+
 console.log(
   failures === 0 ? `\nSMOKE OK: ${name}` : `\nSMOKE FAILED: ${name} (${failures} check(s) failed)`,
 )

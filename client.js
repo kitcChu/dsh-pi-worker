@@ -222,7 +222,14 @@ export class WorkerClient {
         detail: 'GET /health returned an unexpected body (expected { ok, busy, port })',
       }
     }
-    return { ok: true, busy: value.busy, port: typeof value.port === 'number' ? value.port : undefined }
+    return {
+      ok: true,
+      busy: value.busy,
+      port: typeof value.port === 'number' ? value.port : undefined,
+      ...(typeof value.model === 'string' ? { model: value.model } : {}),
+      ...(typeof value.thinking === 'string' ? { thinking: value.thinking } : {}),
+      ...(typeof value.timeoutMs === 'number' ? { timeoutMs: value.timeoutMs } : {}),
+    }
   }
 
   /**
@@ -230,13 +237,23 @@ export class WorkerClient {
    * poll /health until the worker frees up (bounded by busyWaitMs) and retry
    * once; otherwise return a busy error.
    */
-  async prompt(message, signal) {
+  /**
+   * @param {string} message
+   * @param {AbortSignal} [signal]
+   * @param {object} [options]
+   * @param {string} [options.model]    per-prompt model override, "provider/modelId"
+   * @param {string} [options.thinking] per-prompt thinking level
+   */
+  async prompt(message, signal, options = {}) {
     if (typeof message !== 'string' || message.trim() === '') {
       return { ok: false, kind: 'bad-request', detail: 'message must be a non-empty string' }
     }
+    const overrides = {}
+    if (typeof options.model === 'string' && options.model.trim() !== '') overrides.model = options.model.trim()
+    if (typeof options.thinking === 'string' && options.thinking.trim() !== '') overrides.thinking = options.thinking.trim()
     const token = await this.resolveToken()
     if (token.error !== undefined) return { ok: false, kind: 'config', detail: token.error }
-    let result = await this._sendPrompt(message, token, signal)
+    let result = await this._sendPrompt(message, token, signal, overrides)
     if (result.ok === false && result.kind === 'busy' && this.busyWaitMs > 0) {
       const deadline = Date.now() + this.busyWaitMs
       while (Date.now() < deadline) {
@@ -248,7 +265,7 @@ export class WorkerClient {
         const health = await this.health(signal)
         if (health.ok === false && (health.kind === 'unauthorized' || health.kind === 'aborted')) return health
         if (health.ok === true && health.busy === false) {
-          result = await this._sendPrompt(message, token, signal)
+          result = await this._sendPrompt(message, token, signal, overrides)
           break
         }
         // Worker still busy (or briefly unreachable): keep polling until the deadline.
@@ -264,9 +281,9 @@ export class WorkerClient {
     return result
   }
 
-  async _sendPrompt(message, token, signal) {
+  async _sendPrompt(message, token, signal, overrides = {}) {
     const { response, error } = await this._fetch('POST', '/prompt', token, {
-      body: { message },
+      body: { message, ...overrides },
       signal,
       timeoutMs: this.timeoutMs,
     })
@@ -328,5 +345,50 @@ export class WorkerClient {
       }
     }
     return { ok: true, text: value.text }
+  }
+
+  /** POST /abort — cancel the running prompt. Returns { ok, aborted }. */
+  async abort(signal) {
+    const token = await this.resolveToken()
+    if (token.error !== undefined) return { ok: false, kind: 'config', detail: token.error }
+    const { response, error } = await this._fetch('POST', '/abort', token, {
+      signal,
+      timeoutMs: HEALTH_TIMEOUT_MS,
+    })
+    if (error !== undefined) return error
+    if (response.status === 401) {
+      return { ok: false, kind: 'unauthorized', status: 401, detail: 'the worker rejected the token (401)' }
+    }
+    if (!response.ok) {
+      const { text } = await this._body(response)
+      return { ok: false, kind: 'bad-response', status: response.status, detail: `POST /abort returned ${response.status}: ${truncate(text, 200)}` }
+    }
+    const { value } = await this._body(response)
+    if (value === undefined || typeof value !== 'object' || typeof value.aborted !== 'boolean') {
+      return { ok: false, kind: 'bad-response', status: response.status, detail: 'POST /abort returned an unexpected body (expected { ok, aborted })' }
+    }
+    return { ok: true, aborted: value.aborted }
+  }
+
+  /** POST /reset — fresh session (drops conversation history). 409 when busy. */
+  async reset(signal) {
+    const token = await this.resolveToken()
+    if (token.error !== undefined) return { ok: false, kind: 'config', detail: token.error }
+    const { response, error } = await this._fetch('POST', '/reset', token, {
+      signal,
+      timeoutMs: HEALTH_TIMEOUT_MS,
+    })
+    if (error !== undefined) return error
+    if (response.status === 409) {
+      return { ok: false, kind: 'busy', status: 409, detail: 'the pi worker is busy; call pi_worker_abort first' }
+    }
+    if (response.status === 401) {
+      return { ok: false, kind: 'unauthorized', status: 401, detail: 'the worker rejected the token (401)' }
+    }
+    if (!response.ok) {
+      const { text } = await this._body(response)
+      return { ok: false, kind: 'bad-response', status: response.status, detail: `POST /reset returned ${response.status}: ${truncate(text, 200)}` }
+    }
+    return { ok: true }
   }
 }

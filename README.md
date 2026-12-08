@@ -62,7 +62,7 @@ tmux kill-session -t pi-worker
 tmux new-session -d -s pi-worker \
   "PI_LOCAL_WORKER_TOKEN=$(cat <pi-local-worker-dir>/.worker-token) \
    pi --mode rpc --no-session -e <pi-local-worker-dir> \
-   --provider headroom --model router"
+   --provider <provider> --model <model>"
 ```
 
 ## Smoke test
