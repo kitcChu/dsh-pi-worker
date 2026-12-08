@@ -1,0 +1,11 @@
+# dependencies
+node_modules/
+
+# secrets — never commit these
+.worker-token
+.env
+*.token
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
