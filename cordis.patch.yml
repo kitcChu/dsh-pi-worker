@@ -1,0 +1,20 @@
+# DSH host config for the pi-local-worker client plugin.
+#
+# This template ships with SAFE defaults and NO token. The bearer token is the
+# only gate to a real shell on the worker machine, so never commit a real
+# token here. Prefer `tokenFile` pointing at a gitignored file (e.g.
+# `.worker-token`) on the same machine as DSH.
+#
+# After editing, recompose the profile by re-enabling the plugin row (Plugins
+# panel, or plugin_manager set_plugin with enabled: true).
+- insert:
+    - id: pi-local-worker
+      name: '@local/pi-local-worker'
+      config:
+        baseUrl: 'http://127.0.0.1:8900'   # your worker's origin (host:port)
+        token: ''                          # inline bearer token (leave empty here)
+        # Optional overrides (defaults shown):
+        # tokenFile: ''        # read the token from a file instead of inline
+        # timeoutMs: 660000    # client timeout for /prompt (server times out at 10 min)
+        # busyWaitMs: 90000    # on 409, poll /health this long, then retry once
+        # busyPollMs: 3000     # health poll interval while waiting
