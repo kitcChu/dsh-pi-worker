@@ -38,6 +38,9 @@ This directory is a DSH bundle. Install it into your profile with the
 `plugin_manager` tool (`install_bundle` pointing at this directory), then
 configure `cordis.patch.yml` (below) and re-enable the plugin row.
 
+Requires DSH `^0.3.0-rc.4` (declared in `engines.dsh`). On a 0.3.x DSH the
+plugin's tool definitions are unchanged; only the version gate needed widening.
+
 ## Configuration
 
 `cordis.patch.yml` ships with safe defaults and **no token**:
